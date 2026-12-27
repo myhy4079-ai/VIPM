@@ -1,0 +1,56 @@
+name: Build APK
+run-name: Build ${{ inputs.id }}
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        required: true
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      ID: ${{ inputs.id }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: upload-${{ inputs.id }}
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Build
+        run: |
+          set -euo pipefail
+          cat parts/* > ../project.zip
+          unzip -q ../project.zip -d ../project
+          cd ../project
+          settings=$(find . \( -name settings.gradle -o -name settings.gradle.kts \) -not -path '*__MACOSX*' | awk '{ print length, $0 }' | sort -n | head -n 1 | cut -d' ' -f2-)
+          if [ -z "$settings" ]; then
+            echo "::error::settings.gradle not found in the ZIP"
+            exit 1
+          fi
+          cd "$(dirname "$settings")"
+          if [ -f local.properties ]; then
+            sed -i '/^sdk\.dir/d; /^ndk\.dir/d' local.properties
+          fi
+          if [ -f gradlew ]; then
+            sed -i 's/\r$//' gradlew
+            bash gradlew assembleDebug --no-daemon --stacktrace
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/apk"
+          find . -path '*/build/outputs/apk/*' -name '*.apk' -exec cp {} "$GITHUB_WORKSPACE/apk/" \;
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$ID" apk/*.apk --title "$ID" --notes "APK"
+      - name: Delete uploaded ZIP
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/$GH_REPO/git/refs/heads/upload-$ID"
